@@ -38,41 +38,62 @@ func generateQRPDF(text, outputDir string) error {
 		return fmt.Errorf("QR encode failed: %w", err)
 	}
 
-	pdf := gofpdf.New("P", "mm", "A4", "")
-	pdf.AddPage()
-
+	// Page size: 45x45 mm
 	const (
-		pageW      = 210.0
-		pageH      = 297.0
-		marginLeft = 10.0
-		marginTop  = 40.0
-		qrSize     = 150.0
+		pageW   = 45.0
+		pageH   = 45.0
+		tagW    = 40.0
+		tagH    = 40.0
+		qrSize  = 25.0
+		textPt  = 7.0
+		textH   = textPt * 0.3528 // pt -> mm
+		spacing = 1.0             // gap between QR and text
 	)
 
-	// QR: centered on page
-	pdf.RegisterImageOptionsReader(text, gofpdf.ImageOptions{ImageType: "PNG"}, bytes.NewReader(pngBytes))
-	pdf.ImageOptions(text, (pageW-qrSize)/2, (pageH-qrSize)/2, qrSize, qrSize, false, gofpdf.ImageOptions{ImageType: "PNG"}, 0, "")
+	// Tag offset so the 40x40 tag is centered on the 45x45 page
+	tagX := (pageW - tagW) / 2
+	tagY := (pageH - tagH) / 2
 
-	// Vertical text: one char per line, left-aligned
-	chars := []rune(text)
-	n := float64(len(chars))
-	availH := pageH - 2*marginTop
+	pdf := gofpdf.NewCustom(&gofpdf.InitType{
+		UnitStr: "mm",
+		Size:    gofpdf.SizeType{Wd: pageW, Ht: pageH},
+	})
+	pdf.SetMargins(0, 0, 0)
+	pdf.SetAutoPageBreak(false, 0)
+	pdf.AddPage()
 
-	// Fixed small font; scale down only if chars would overflow the page
-	fontSize := 20.0
-	cellH := fontSize * 0.353 * 1.2
-	if n*cellH > availH {
-		cellH = availH / n
-		fontSize = cellH / (0.353 * 1.2)
+	// Arial is not a built-in gofpdf font; load it from the Windows system fonts.
+	pdf.AddUTF8Font("Arial", "", `C:\Windows\Fonts\arial.ttf`)
+	if pdf.Err() {
+		return fmt.Errorf("could not load Arial font")
 	}
-
-	pdf.SetFont("Courier", "B", fontSize)
+	pdf.SetFont("Arial", "", textPt)
 	pdf.SetTextColor(0, 0, 0)
+	strW := pdf.GetStringWidth(text)
 
-	for i, ch := range chars {
-		pdf.SetXY(marginLeft, marginTop+float64(i)*cellH)
-		pdf.CellFormat(20, cellH, string(ch), "", 0, "LM", false, 0, "")
-	}
+	// Group: [text column (textH wide)] [spacing] [QR (qrSize wide)], centered in tag
+	groupW := textH + spacing + qrSize
+	groupX := tagX + (tagW-groupW)/2
+
+	// QR centered vertically in tag
+	qrX := groupX + textH + spacing
+	qrY := tagY + (tagH-qrSize)/2
+
+	// Text column baseline center, aligned to QR vertical center
+	textCX := groupX + textH/2
+	textCY := tagY + tagH/2
+
+	pdf.RegisterImageOptionsReader(text, gofpdf.ImageOptions{ImageType: "PNG"}, bytes.NewReader(pngBytes))
+	pdf.ImageOptions(text, qrX, qrY, qrSize, qrSize, false, gofpdf.ImageOptions{ImageType: "PNG"}, 0, "")
+
+	// pdf.Text writes directly to the PDF stream (no bounds checks that CellFormat has).
+	// Rotating -90° (clockwise) makes text read top-to-bottom.
+	// Pivot at (textCX, textCY); draw starting at (textCX - strW/2, textCY) so the
+	// string is centered on the pivot after rotation.
+	pdf.TransformBegin()
+	pdf.TransformRotate(-90, textCX, textCY)
+	pdf.Text(textCX-strW/2, textCY, text)
+	pdf.TransformEnd()
 
 	outPath := outputDir + string(os.PathSeparator) + text + ".pdf"
 	return pdf.OutputFileAndClose(outPath)
